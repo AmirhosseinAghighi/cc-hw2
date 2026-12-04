@@ -1,0 +1,42 @@
+name: Deploy a tagged Pages version
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Git tag to deploy
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  pages:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: lab-queue-pages
+      queue: max
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Load the site from the requested tag
+        env:
+          VERSION: ${{ inputs.tag }}
+        run: |
+          ref="refs/tags/$VERSION"
+          git check-ref-format "$ref"
+          git fetch --no-tags origin "$ref:$ref"
+          git show "$ref:part2/site/index.html" > part2/site/index.html
+          python3 .github/render-version.py
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: part2/site
+      - uses: actions/deploy-pages@v4
+        id: deploy

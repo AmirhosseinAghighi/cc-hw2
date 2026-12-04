@@ -1,0 +1,152 @@
+name: Queue CI and release
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  queue: max
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install ruff==0.11.13
+      - run: ruff check part2/app
+      - uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: part2/Dockerfile
+
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: part2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install -r requirements-dev.txt
+          pytest
+
+  build:
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build --tag lab-queue:ci part2/
+      - name: Save image for the publish job
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        run: docker save --output lab-queue.tar lab-queue:ci
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        with:
+          name: queue-image
+          path: lab-queue.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 2
+
+  push:
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      packages: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: queue-image
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: release
+        run: |
+          version="v$(date -u -d "$HEAD_TIMESTAMP" +%Y.%m.%d)-$GITHUB_SHA"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/lab-queue"
+          if ! docker buildx imagetools inspect "$image:$version" >/tmp/queue-image-inspect 2>&1; then
+            if ! grep -Eqi 'not found|manifest unknown|name unknown' /tmp/queue-image-inspect; then
+              cat /tmp/queue-image-inspect >&2
+              exit 1
+            fi
+            docker load --input lab-queue.tar
+            docker tag lab-queue:ci "$image:$version"
+            docker push "$image:$version"
+          fi
+          docker buildx imagetools create --prefer-index=false --tag "$image:latest" "$image:$version"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+        env:
+          HEAD_TIMESTAMP: ${{ github.event.head_commit.timestamp }}
+
+  tag:
+    runs-on: ubuntu-latest
+    needs: push
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.push.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          ref="refs/tags/$VERSION"
+          if git show-ref --verify --quiet "$ref"; then
+            test "$(git cat-file -t "$ref")" = tag
+            test "$(git rev-parse "$ref^{commit}")" = "$GITHUB_SHA"
+          else
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$VERSION" "$GITHUB_SHA" -m "Release $VERSION from $GITHUB_SHA"
+            git push origin "$ref"
+          fi
+
+  pages:
+    runs-on: ubuntu-latest
+    needs: [push, tag]
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: lab-queue-pages
+      queue: max
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 .github/render-version.py
+        env:
+          VERSION: ${{ needs.push.outputs.version }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: part2/site
+      - uses: actions/deploy-pages@v4
+        id: deploy
