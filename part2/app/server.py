@@ -1,21 +1,63 @@
-"""HTTP API for the lab queue.
+"""Plain-text HTTP API for the lab queue."""
 
-Bodies are plain text, not JSON:
-  GET  /health                  200  ok
-  POST /join   {"name": "..."}  200  ticket number, or 400 if the name is rejected
-  POST /next                    200  name, or 404 empty
-
-Listen on PORT (default 8000). The queue file is DATA_DIR/queue.txt
-(DATA_DIR defaults to /data). main() must bind 0.0.0.0 so the published
-port is reachable. serve() must use the host it is given.
-"""
-
+import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from app.queue import join, take
 
 
 def serve(host: str, port: int, data_dir: str) -> None:
-    """Listen until the process is stopped. Use join and take from app.queue."""
-    raise NotImplementedError("TODO: serve the queue API")
+    """Serve the queue until the process is stopped."""
+    directory = Path(data_dir)
+    directory.mkdir(parents=True, exist_ok=True)
+    queue_path = directory / "queue.txt"
+
+    class QueueHandler(BaseHTTPRequestHandler):
+        def respond(self, status: int, body: str) -> None:
+            payload = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                self.respond(200, "ok")
+            else:
+                self.respond(404, "not found")
+
+        def do_POST(self) -> None:
+            if self.path == "/join":
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 65536:
+                        raise ValueError("invalid request size")
+                    request = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if not isinstance(request, dict):
+                        raise ValueError("expected a JSON object")
+                    ticket = join(queue_path, request.get("name"))
+                except (ValueError, RecursionError):
+                    self.respond(400, "invalid name")
+                else:
+                    self.respond(200, str(ticket))
+            elif self.path == "/next":
+                try:
+                    name = take(queue_path)
+                except LookupError:
+                    self.respond(404, "empty")
+                else:
+                    self.respond(200, name)
+            else:
+                self.respond(404, "not found")
+
+    class QueueServer(ThreadingHTTPServer):
+        request_queue_size = 256
+
+    with QueueServer((host, port), QueueHandler) as server:
+        server.serve_forever()
 
 
 def main() -> None:

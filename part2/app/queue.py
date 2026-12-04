@@ -1,29 +1,35 @@
-"""Queue stored as one name per line.
-
-The HTTP server must call these functions. Tests call them directly,
-with a temporary directory, and do not start Docker.
-"""
-
-from __future__ import annotations
+"""A FIFO queue stored as one UTF-8 name per line."""
 
 from pathlib import Path
 
 
 def join(path: str | Path, name: str) -> int:
-    """Append one person and return the ticket number.
+    """Append a valid name and return the queue length."""
+    if not isinstance(name, str) or any(char in name for char in "\r\n"):
+        raise ValueError("invalid name")
+    name = name.strip()
+    if not 1 <= len(name) <= 40 or len(name.splitlines()) != 1 or any(
+        0xD800 <= ord(char) <= 0xDFFF for char in name
+    ):
+        raise ValueError("invalid name")
 
-    The ticket number is how many names are in the file after this join.
-    Strip spaces around the name before storing it.
-    Raise ValueError, and do not create or change the file, when the
-    stripped name is empty, longer than 40 characters, or the original
-    name contains a newline.
-    """
-    raise NotImplementedError("TODO: append a line and return the ticket number")
+    path = Path(path)
+    with path.open("a+", encoding="utf-8") as queue:
+        queue.seek(0)
+        ticket = sum(1 for _ in queue) + 1
+        queue.write(f"{name}\n")
+    return ticket
 
 
 def take(path: str | Path) -> str:
-    """Remove and return the first name.
+    """Remove and return the oldest name."""
+    path = Path(path)
+    try:
+        names = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        raise LookupError("empty") from None
+    if not names:
+        raise LookupError("empty")
 
-    Raise LookupError when the file is missing or has no names.
-    """
-    raise NotImplementedError("TODO: remove the first line and return that name")
+    path.write_text("".join(f"{name}\n" for name in names[1:]), encoding="utf-8")
+    return names[0]
