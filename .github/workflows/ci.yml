@@ -149,6 +149,9 @@ jobs:
           VERSION: ${{ needs.push.outputs.version }}
       - uses: actions/upload-pages-artifact@v3
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: part2/site
       - uses: actions/deploy-pages@v4
         id: deploy
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
