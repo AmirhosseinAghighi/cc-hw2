@@ -20,6 +20,8 @@ def main() -> int:
     parser.add_argument("--count", type=int, default=200)
     parser.add_argument("--workers", type=int, default=200)
     parser.add_argument("--drain", action="store_true")
+    parser.add_argument("--parallel-drain", action="store_true",
+                        help="also verify concurrent /next requests")
     args = parser.parse_args()
     if args.count < 1 or args.workers < 1:
         parser.error("count and workers must be positive")
@@ -67,7 +69,21 @@ def main() -> int:
               "unexpected_tickets": sorted(set(tickets) - expected),
               "errors": errors}
     passed = not errors and not duplicates and set(tickets) == expected
-    if args.drain:
+    if args.parallel_drain:
+        with ThreadPoolExecutor(max_workers=min(args.workers, args.count)) as pool:
+            next_results = list(pool.map(post, ["/next"] * args.count))
+        taken = [body for status, body in next_results if status == 200]
+        next_errors = [status for status, _ in next_results if status != 200]
+        final_status, final_body = post("/next")
+        actual = Counter(taken)
+        wanted = Counter(names)
+        report.update({"taken": len(taken),
+                       "missing_names": list((wanted - actual).elements()),
+                       "extra_names": list((actual - wanted).elements()),
+                       "next_errors": next_errors,
+                       "final_next": {"status": final_status, "body": final_body}})
+        passed = passed and actual == wanted and not next_errors and (final_status, final_body) == (404, "empty")
+    elif args.drain:
         taken = []
         # Bound the loop so a broken /next implementation cannot run forever.
         for _ in range(args.count + 1):
