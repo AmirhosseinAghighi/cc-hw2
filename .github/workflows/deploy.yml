@@ -26,17 +26,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Load the site from the requested tag
+      - name: Check out the requested tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: release
+          persist-credentials: false
+      - name: Render the tagged site
+        run: python3 ../.github/render-version.py
+        working-directory: release
         env:
           VERSION: ${{ inputs.tag }}
-        run: |
-          ref="refs/tags/$VERSION"
-          git check-ref-format "$ref"
-          git fetch --no-tags origin "$ref:$ref"
-          git show "$ref:part2/site/index.html" > part2/site/index.html
-          python3 .github/render-version.py
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: part2/site
+          path: release/part2/site
       - uses: actions/deploy-pages@v4
         id: deploy
